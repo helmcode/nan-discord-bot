@@ -16,7 +16,7 @@ from bot.config import logger, settings
 from bot.docs_client import DocsClient
 from bot.knowledge import SimpleVectorStore, load_documentation_from_remote
 from bot.llm import LLMClient
-from bot.metrics import send_metrics_report, send_user_metrics_report
+from bot.metrics import next_run_at, send_metrics_report, send_user_metrics_report
 from bot.slack import SlackNotifier, SupportThreadEvent
 
 # Rate limiting: max 3 mentions per user per 60-second window
@@ -82,6 +82,7 @@ class NanBot(commands.Bot):
         self._docs_last_sync_ok: bool = False
         self._docs_refresh_task: asyncio.Task[None] | None = None
         self._docs_refresh_lock = asyncio.Lock()
+        self._metrics_task: asyncio.Task[None] | None = None
 
     def _start_health_server(self) -> None:
         """Start a lightweight HTTP health check server in a background thread."""
@@ -214,32 +215,36 @@ class NanBot(commands.Bot):
             logger.info("Metrics channel or LiteLLM admin key not configured, skipping daily metrics")
             return
 
-        from datetime import datetime, timedelta
-
-        target_hour = settings.metrics_send_hour
-        now = datetime.now(UTC)
-        next_run = now.replace(hour=target_hour, minute=0, second=0, microsecond=0)
-        if next_run <= now:
-            next_run += timedelta(days=1)
-
-        delay = (next_run - now).total_seconds()
-        logger.info("Daily metrics scheduled for %s (in %.1f hours)", next_run.strftime("%H:%M"), delay / 3600)
+        from datetime import datetime
 
         try:
-            await asyncio.sleep(delay)
-            await send_metrics_report(self)
-
-            # Schedule next run (24 hours from now)
             while True:
-                await asyncio.sleep(86400)
-                await send_metrics_report(self)
+                # Recomputed from the clock every time so the run never drifts
+                # by however long the previous report took to build.
+                now = datetime.now(UTC)
+                next_run = next_run_at(now, settings.metrics_send_hour)
+                delay = (next_run - now).total_seconds()
+                logger.info(
+                    "Daily metrics scheduled for %s UTC (in %.1f hours)", next_run.strftime("%H:%M"), delay / 3600
+                )
+                await asyncio.sleep(delay)
+                try:
+                    await send_metrics_report(self)
+                except Exception as e:
+                    # One bad day must not stop every future report.
+                    logger.error("Daily metrics report failed: %s", type(e).__name__, exc_info=True)
         except asyncio.CancelledError:
             logger.info("Daily metrics scheduler cancelled")
 
     async def start_daily_metrics(self) -> None:
         """Start the daily metrics scheduler as a background task."""
         if settings.status_channel_id_value is not None and settings.litellm_admin_key:
-            asyncio.create_task(self._schedule_daily_metrics())
+            # on_ready fires again after every full reconnect: one scheduler only,
+            # or the daily report is posted once per reconnect.
+            if self._metrics_task is not None and not self._metrics_task.done():
+                logger.info("Daily metrics scheduler already running")
+                return
+            self._metrics_task = asyncio.create_task(self._schedule_daily_metrics())
             logger.info(
                 "Daily metrics scheduler started (first run at %d:00, channel %s)",
                 settings.metrics_send_hour,

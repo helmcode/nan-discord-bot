@@ -6,12 +6,14 @@ key (desktop `.dt-`, workspace `.ws-`, per-run `.eph-`) to its member, and
 never publish a partial ranking when the source is unavailable.
 """
 
+import asyncio
 from datetime import UTC, date, datetime
 from typing import Any
 
 import pytest
 
 from bot import metrics
+from bot.config import settings
 from bot.metrics import (
     MemberUsage,
     MetricsUnavailableError,
@@ -574,3 +576,31 @@ def test_user_report_shows_per_model_share():
     assert "monti96" in report
     assert "2026-11-28 (UTC)" in report
     assert "`glm5.3` — 150 tokens (3 requests, 75.0%)" in report
+
+
+# --- scheduler ----------------------------------------------------------------
+
+
+async def test_reconnects_do_not_start_a_second_metrics_scheduler(monkeypatch):
+    from bot.base import NanBot
+
+    monkeypatch.setattr(settings, "status_channel_id", "123")
+    monkeypatch.setattr(settings, "litellm_admin_key", "sk-test")
+    started = 0
+    gate = asyncio.Event()
+
+    async def fake_schedule(self):
+        nonlocal started
+        started += 1
+        await gate.wait()
+
+    monkeypatch.setattr(NanBot, "_schedule_daily_metrics", fake_schedule)
+    bot = NanBot()
+
+    await bot.start_daily_metrics()
+    await bot.start_daily_metrics()
+    await asyncio.sleep(0)
+
+    assert started == 1
+    gate.set()
+    await bot._metrics_task
