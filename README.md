@@ -31,7 +31,7 @@ Community Discord bot for [nan.builders](https://nan.builders). It answers membe
 
 On message events, `NanBot.on_message` filters by `ALLOWED_CHANNELS` and mention, applies the rate limiter, embeds the question, runs a cosine-similarity search over the in-memory chunks (top-K configurable via `TOP_K`), and calls `LLMClient.answer_with_context` against the `qwen3.6` chat model. A `CircuitBreaker` (5 failures, 60-second cool-off) protects the chat endpoint from cascading failures, and an `asyncio.Semaphore(5)` caps concurrent LLM calls.
 
-Metrics live in `bot/metrics.py`. They hit the LiteLLM proxy `/spend/logs/ui` endpoint (configured via `LITELLM_PROXY_URL` and `LITELLM_ADMIN_KEY`) and aggregate token usage per `user_api_key_alias`. The daily scheduler sleeps until `METRICS_SEND_HOUR` UTC, posts the top-10 report to `STATUS_CHANNEL_ID`, and then loops every 24 hours.
+Metrics live in `bot/metrics.py`. They read LiteLLM's pre-aggregated daily spend table through `/user/daily/activity/aggregated` (configured via `LITELLM_PROXY_URL` and `LITELLM_ADMIN_KEY`) in a single request — the same table the member portal reads. Usage is summed per member, grouped by base key alias, so a member's derived keys (`<alias>.dt-<8 hex>`, `.ws-`, `.eph-`) and keys anchored to either their Discord id or their account uuid count as one member. The table is bucketed by UTC day, so every report covers the last complete UTC day. If LiteLLM cannot be read, the daily report is not posted (never a partial ranking). The scheduler recomputes the next `METRICS_SEND_HOUR` UTC run from the clock after every report, so it does not drift.
 
 Slack notifications live in `bot/slack.py`. `NanBot.on_thread_create` fires on Discord's `THREAD_CREATE` gateway event (only for newly created threads, so re-joins do not re-notify), filters by `SUPPORT_CHANNEL_IDS`, resolves the opening message — `Thread.starter_message` when cached, otherwise `fetch_message(thread.id)` with one retry for the forum race where the event outruns the message — and POSTs a Block Kit payload to `SLACK_WEBHOOK_URL`. The `SlackNotifier` retries 5xx and 429 with a 0.5/1/2 s backoff, never retries other 4xx, and escapes `&`, `<`, `>` in every user-controlled field so thread titles cannot forge Slack links. With `SLACK_WEBHOOK_URL` empty the notifier is a no-op.
 
@@ -46,7 +46,7 @@ discord-bot/
 │   ├── config.py                    # pydantic-settings, paths, logger
 │   ├── knowledge.py                 # SimpleVectorStore, chunking, doc loader
 │   ├── llm.py                       # LLMClient, CircuitBreaker, RAG prompt
-│   ├── metrics.py                   # LiteLLM spend log aggregation and reports
+│   ├── metrics.py                   # LiteLLM daily activity leaderboard and reports
 │   ├── slack.py                     # Slack Incoming Webhook notifier and payload builder
 │   └── docs/
 │       └── knowledge/               # Embedded markdown corpus
@@ -73,7 +73,7 @@ discord-bot/
 - The bot invited to your guild with permissions to read messages, send messages, embed links, and use slash commands.
 - A LiteLLM API key. The bot defaults to `https://api.nan.builders/v1`; override with `LITELLM_BASE_URL` if you run your own gateway.
 - For the Slack support-thread notifications: a Slack app with **Incoming Webhooks** enabled and a webhook added to the destination channel, plus the Discord bot having *View Channel* and *Read Message History* on the support channel so it can read the thread's opening message for the preview.
-- For the metrics features: network reachability to the LiteLLM proxy URL (defaults to `http://localhost:4000`, i.e. the bot is expected to run on the same host) and an admin key with read access to `/spend/logs/ui`.
+- For the metrics features: network reachability to the LiteLLM proxy URL (defaults to `http://localhost:4000`, i.e. the bot is expected to run on the same host) and an admin key with read access to `/user/daily/activity/aggregated`.
 
 ### Local setup (without Docker)
 
@@ -107,8 +107,8 @@ The container exposes the health endpoint on port `9101` (consumed by the `HEALT
 | `/health`     | text   | Bot status and the number of chunks currently loaded in the vector store.         | none            |
 | `/docs`       | text   | List of markdown files loaded from `bot/docs/knowledge/`.                         | none            |
 | `/search <q>` | text   | Top-3 chunks from the knowledge base for the given query, with cosine score.      | none            |
-| `/metrics`    | slash  | Manually trigger the global LiteLLM top-10 token usage report (last 24 hours).    | 1 per 3600 s    |
-| `/my-metrics` | slash  | The caller's personal token usage and per-model breakdown (last 24 hours).        | 1 per 300 s     |
+| `/metrics`    | slash  | Manually trigger the global LiteLLM top-10 token usage report (last complete UTC day).| 1 per 3600 s    |
+| `/my-metrics` | slash  | The caller's personal token usage and per-model breakdown (last complete UTC day).| 1 per 300 s     |
 
 Auto-response is triggered when the bot is **mentioned** inside a channel listed in `ALLOWED_CHANNELS`. Rate limiting allows at most 3 mentions per user per channel per 60-second window; excess messages get a Spanish "demasiadas peticiones" reply.
 
@@ -120,7 +120,7 @@ Auto-response is triggered when the bot is **mentioned** inside a channel listed
 | `DISCORD_GUILD_ID`   | yes      | —                                | Guild (server) ID the bot is associated with.                                                            |
 | `LITELLM_BASE_URL`   | no       | `https://api.nan.builders/v1`    | OpenAI-compatible base URL used for chat completions and embeddings.                                     |
 | `LITELLM_API_KEY`    | yes      | —                                | LiteLLM key used by both the chat and embeddings clients.                                                |
-| `LITELLM_PROXY_URL`  | no       | `http://localhost:4000`          | LiteLLM proxy base URL used by the metrics module to call `/spend/logs/ui`.                              |
+| `LITELLM_PROXY_URL`  | no       | `http://localhost:4000`          | LiteLLM proxy base URL used by the metrics module to call `/user/daily/activity/aggregated`.             |
 | `LITELLM_ADMIN_KEY`  | no       | `""` (disables metrics)          | Admin key for the LiteLLM proxy. When empty, metrics commands and the daily report are skipped.          |
 | `EMBEDDING_MODEL`    | no       | `qwen3-embedding`                | Embedding model identifier sent to the LiteLLM gateway.                                                  |
 | `EMBEDDING_DIM`      | no       | `4096`                           | Expected embedding dimensionality. Informational; not enforced at write time.                            |
