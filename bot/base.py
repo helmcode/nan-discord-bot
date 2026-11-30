@@ -127,11 +127,11 @@ class NanBot(commands.Bot):
                 await interaction.response.send_message("Metrics not configured.")
                 return
             await interaction.response.send_message("Fetching LiteLLM token metrics... This may take a moment.")
-            await send_metrics_report(self)
+            await send_metrics_report(self, announce_failure=True)
 
         @self.tree.command(
             name="my-metrics",
-            description="View your personal token usage metrics for the last 24 hours",
+            description="View your token usage for the last complete UTC day",
         )
         @discord.app_commands.checks.cooldown(1, 300)
         async def my_metrics_command(interaction: discord.Interaction) -> None:
@@ -139,8 +139,8 @@ class NanBot(commands.Bot):
                 await interaction.response.send_message("Metrics not configured.")
                 return
             alias = interaction.user.display_name
-            msg = f"Fetching your token metrics for `{alias}`... This may take a moment."
-            await interaction.response.send_message(msg)
+            msg = f"Fetching your token metrics for `{alias.replace('`', 'ˋ')}`... This may take a moment."
+            await interaction.response.send_message(msg, allowed_mentions=discord.AllowedMentions.none())
             await send_user_metrics_report(self, alias, interaction.channel)
 
         await self.tree.sync()
