@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import signal
+
 import httpx
 import pytest
 
@@ -16,7 +18,7 @@ EVENT = SupportThreadEvent(
     thread_name="Bot no responde en prod",
     thread_url="https://discord.com/channels/1/2",
     channel_name="support",
-    author="crstian",
+    author="usuario-test",
     body="Levanté el contenedor y el health devuelve starting.",
 )
 
@@ -36,7 +38,7 @@ def test_payload_includes_thread_link_author_and_preview():
     text = _block_text(payload)
 
     assert f"<{EVENT.thread_url}|{EVENT.thread_name}>" in text
-    assert "crstian" in text
+    assert "usuario-test" in text
     assert "support" in text
     assert "Levanté el contenedor" in text
     # Fallback text is what Slack shows in notifications.
@@ -49,7 +51,7 @@ def test_payload_has_only_title_and_meta_without_body_or_attachments():
             thread_name="Sin cuerpo",
             thread_url="https://discord.com/channels/1/2",
             channel_name="support",
-            author="crstian",
+            author="usuario-test",
         )
     )
     assert [block["type"] for block in payload["blocks"]] == ["section", "context"]
@@ -58,7 +60,7 @@ def test_payload_has_only_title_and_meta_without_body_or_attachments():
 def test_payload_puts_who_and_where_right_under_the_title():
     payload = build_support_thread_payload(EVENT)
     assert [block["type"] for block in payload["blocks"]] == ["section", "context", "section"]
-    assert "crstian" in payload["blocks"][1]["elements"][0]["text"]
+    assert "usuario-test" in payload["blocks"][1]["elements"][0]["text"]
 
 
 def test_payload_renders_a_multiline_body_without_a_dangling_quote():
@@ -68,7 +70,7 @@ def test_payload_renders_a_multiline_body_without_a_dangling_quote():
             thread_name="Error",
             thread_url="https://discord.com/channels/1/2",
             channel_name="support",
-            author="crstian",
+            author="usuario-test",
             body=body,
         )
     )
@@ -83,7 +85,7 @@ def test_payload_shows_forum_tags():
             thread_name="t",
             thread_url="https://discord.com/channels/1/2",
             channel_name="support",
-            author="crstian",
+            author="usuario-test",
             tags=["API", "Bug`<x>"],
         )
     )
@@ -97,7 +99,7 @@ def test_payload_links_attachments():
             thread_name="t",
             thread_url="https://discord.com/channels/1/2",
             channel_name="support",
-            author="crstian",
+            author="usuario-test",
             attachments=[
                 SupportAttachment("captura.png", "https://cdn.discordapp.test/a/1/captura.png?ex=1&is=2"),
                 SupportAttachment("log<1>.txt", "https://cdn.discordapp.test/a/2/log.txt"),
@@ -120,7 +122,7 @@ def test_payload_caps_attachments_at_the_context_block_limit():
             thread_name="t",
             thread_url="https://discord.com/channels/1/2",
             channel_name="support",
-            author="crstian",
+            author="usuario-test",
             attachments=[SupportAttachment(f"f{i}.png", f"https://cdn.discordapp.test/{i}.png") for i in range(15)],
         )
     )
@@ -153,7 +155,7 @@ def test_payload_truncates_a_long_title():
             thread_name="t" * 500,
             thread_url="https://discord.com/channels/1/2",
             channel_name="support",
-            author="crstian",
+            author="usuario-test",
         )
     )
     text = _block_text(payload)
@@ -170,7 +172,7 @@ def test_payload_keeps_a_full_discord_message_split_across_sections():
             thread_name="t",
             thread_url="https://discord.com/channels/1/2",
             channel_name="support",
-            author="crstian",
+            author="usuario-test",
             body=body,
         )
     )
@@ -187,7 +189,7 @@ def test_payload_bounds_a_body_longer_than_discord_allows():
             thread_name="t",
             thread_url="https://discord.com/channels/1/2",
             channel_name="support",
-            author="crstian",
+            author="usuario-test",
             body="p " * 5000,
         )
     )
@@ -297,3 +299,53 @@ def test_httpx_request_logging_cannot_leak_the_webhook_secret(caplog):
     import bot.config  # noqa: F401  (importing configures logging)
 
     assert logging.getLogger("httpx").level >= logging.WARNING
+
+
+ADVERSARIAL_BODIES = [
+    # An unclosed fence followed by a link that escaping blows past a section.
+    "```\n[x](https://example.test/?" + "&amp;" * 380 + ")",
+    "w" * 1600 + " " + "[x](https://example.test/?" + "&amp;" * 160 + ")",
+    "x" * 2994 + "```\ncode\n```" + "y" * 500,
+    "&" * 4000,
+    "<" * 4000,
+    "```" * 1333,
+    "`" * 4000,
+    "\n" * 4000,
+    " " * 3999 + "x",
+    "> " * 2000,
+    ">>> " + "a\n" * 1998,
+    "[a](https://example.test/" + "b" * 3900 + ")",
+    "```\n" + "&lt;" * 990,
+    "\n".join("```" if i % 7 == 0 else "&" * 50 for i in range(80)),
+    "**" * 2000,
+    "<t:1796590778:R> " * 230,
+]
+
+
+@pytest.mark.parametrize("body", ADVERSARIAL_BODIES)
+def test_payload_stays_valid_for_adversarial_bodies(body):
+    def hang(_signum, _frame):
+        raise TimeoutError("building the payload did not finish")
+
+    previous = signal.signal(signal.SIGALRM, hang)
+    signal.alarm(5)
+    try:
+        payload = build_support_thread_payload(
+            SupportThreadEvent(
+                thread_name="t",
+                thread_url="https://discord.com/channels/1/2",
+                channel_name="support",
+                author="usuario-test",
+                body=body,
+            )
+        )
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+    assert len(payload["blocks"]) <= 50
+    for block in payload["blocks"]:
+        texts = [block["text"]["text"]] if "text" in block else [e["text"] for e in block["elements"]]
+        for text in texts:
+            assert text.strip()
+            assert len(text) <= 3000

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from bot.mrkdwn import discord_to_mrkdwn, split_mrkdwn
+from bot.mrkdwn import discord_to_mrkdwn, slack_link, split_mrkdwn
 
 
 @pytest.mark.parametrize(
@@ -70,6 +70,10 @@ def test_converts_headings_lists_and_subtext():
     assert discord_to_mrkdwn(text) == "*Problema*\n*Pasos*\n• uno\n• dos\n  • tres\nnota al pie"
 
 
+def test_keeps_a_trailing_hash_in_a_heading():
+    assert discord_to_mrkdwn("# Problema con C#") == "*Problema con C#*"
+
+
 def test_converts_quotes():
     assert discord_to_mrkdwn("> citado\nnormal") == "> citado\nnormal"
     assert discord_to_mrkdwn("antes\n>>> uno\ndos") == "antes\n> uno\n> dos"
@@ -92,6 +96,11 @@ def test_ignores_placeholder_and_marker_characters_in_the_input():
 
 def test_masked_link_text_may_contain_inline_code():
     assert discord_to_mrkdwn("[`cmd`](https://example.test)") == "<https://example.test|`cmd`>"
+
+
+def test_drops_a_link_too_long_to_fit_in_a_section():
+    assert slack_link("https://example.test/" + "a" * 2000, "docs") == "docs"
+    assert slack_link("https://example.test/a", "docs") == "<https://example.test/a|docs>"
 
 
 def test_split_returns_short_text_unchanged():
@@ -131,3 +140,19 @@ def test_split_hard_cuts_a_single_oversized_link():
 
     assert all(len(chunk) <= 100 for chunk in chunks)
     assert "".join(chunks) == link
+
+
+def test_split_never_cuts_inside_a_run_of_backticks():
+    text = "x" * 90 + "```\ncode\n```"
+    chunks = split_mrkdwn(text, 100)
+
+    assert chunks[0] == "x" * 90
+    assert all(chunk.count("```") % 2 == 0 for chunk in chunks)
+
+
+def test_split_drops_chunks_that_would_be_blank():
+    text = "w" * 80 + " " + "<https://example.test/" + "z" * 200 + "|x>"
+    chunks = split_mrkdwn(text, 100)
+
+    assert all(chunk.strip() for chunk in chunks)
+    assert all(len(chunk) <= 100 for chunk in chunks)

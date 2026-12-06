@@ -27,6 +27,8 @@ _PLACEHOLDER = "\x00{}\x00"
 _PLACEHOLDER_RE = re.compile(r"\x00(\d+)\x00")
 # Marks Slack bold while italics are rewritten, so the two cannot mix.
 _BOLD = "\x01"
+_MAX_LINK_LEN = 1000
+_FENCE = "```"
 
 _CODE_BLOCK_RE = re.compile(r"```(?:([A-Za-z0-9_+#.-]+)\n)?\n?([\s\S]*?)```")
 _INLINE_CODE_RE = re.compile(r"``([^\n]+?)``|`([^`\n]+)`")
@@ -38,7 +40,7 @@ _BARE_URL_RE = re.compile(r"https?://[^\s<>|\x00]+")
 
 _QUOTE_LINE_RE = re.compile(r"^&gt; (.*)$")
 _QUOTE_REST_RE = re.compile(r"^&gt;&gt;&gt; (.*)$")
-_HEADING_RE = re.compile(r"^#{1,3} +(.+?) *#*$")
+_HEADING_RE = re.compile(r"^#{1,3} +(.+)$")
 _SUBTEXT_RE = re.compile(r"^-# +(.+)$")
 _BULLET_RE = re.compile(r"^(\s*)[-*] +(.+)$")
 
@@ -58,10 +60,16 @@ def escape_mrkdwn(text: str) -> str:
 
 
 def slack_link(url: str, label: str) -> str:
-    """A Slack ``<url|label>`` link, or just the escaped label for a non-web URL."""
+    """A Slack ``<url|label>`` link, or just the escaped label.
+
+    Only http(s) URLs become links. A link longer than ``_MAX_LINK_LEN`` is
+    dropped too: it has to fit well inside one section block, because
+    ``split_mrkdwn`` never cuts a link in two.
+    """
     if not re.fullmatch(r"https?://[^\s<>|]+", url):
         return escape_mrkdwn(label)
-    return f"<{escape_mrkdwn(url)}|{escape_mrkdwn(label)}>"
+    link = f"<{escape_mrkdwn(url)}|{escape_mrkdwn(label)}>"
+    return link if len(link) <= _MAX_LINK_LEN else escape_mrkdwn(label)
 
 
 def _slack_date(match: re.Match[str]) -> str:
@@ -86,7 +94,7 @@ def _convert_inline(line: str) -> str:
 
 def _convert_line(line: str) -> str:
     if match := _HEADING_RE.match(line):
-        return f"*{_convert_inline(match.group(1)).replace('*', '')}*"
+        return f"*{_convert_inline(match.group(1).strip()).replace('*', '')}*"
     if match := _SUBTEXT_RE.match(line):
         return _convert_inline(match.group(1))
     if match := _BULLET_RE.match(line):
@@ -139,40 +147,67 @@ def discord_to_mrkdwn(text: str) -> str:
     return text.strip()
 
 
-def _safe_cut(text: str, limit: int) -> int:
-    """Where to cut ``text`` at most ``limit`` long without breaking a link or an entity."""
+def _safe_cut(text: str, start: int, limit: int) -> int:
+    """Where to cut ``text`` within ``(start, limit]``.
+
+    Prefers a line break, then a space, and backs off so the cut never lands
+    inside a ``<...>`` link, an ``&...;`` entity or a run of backticks. ``start``
+    skips a code fence reopened by the previous cut, so the chunk always holds
+    real content and the split always moves forward.
+    """
     cut = limit
-    newline = text.rfind("\n", 0, cut)
+    newline = text.rfind("\n", start, cut)
+    space = text.rfind(" ", start, cut)
     if newline > limit // 2:
-        return newline
-    space = text.rfind(" ", 0, cut)
-    if space > limit // 2:
+        cut = newline
+    elif space > limit // 2:
         cut = space
     for opener, closer in (("<", ">"), ("&", ";")):
-        start = text.rfind(opener, 0, cut)
-        if start > 0 and text.find(closer, start, cut) == -1:
-            cut = start
-    # No safe point at all (one huge link): a hard cut beats an endless loop.
-    return cut if cut > 0 else limit
+        pos = text.rfind(opener, start, cut)
+        if pos != -1 and text.find(closer, pos, cut) == -1:
+            cut = pos
+    while cut > start and text[cut - 1] == "`" and text[cut] == "`":
+        cut -= 1
+    # A code block opening right at the cut would leave an empty block behind:
+    # start the next chunk with it instead.
+    head = text[:cut].rstrip()
+    if head.endswith(_FENCE) and head.count(_FENCE) % 2:
+        cut = max(text.rfind(_FENCE, start, cut), start)
+    # Nothing safe to cut at (one token bigger than a section): a hard cut is
+    # better than a chunk with no content or a split that never ends.
+    if not text[start:cut].replace("`", "").strip():
+        return limit
+    return cut
 
 
 def split_mrkdwn(text: str, limit: int) -> list[str]:
-    """Split mrkdwn into chunks of at most ``limit`` characters.
+    """Split mrkdwn into non-blank chunks of at most ``limit`` characters.
 
     Slack caps a section block at 3000 characters. Chunks break at line
     boundaries where possible, and a code block cut in two is closed at the end
     of one chunk and reopened at the start of the next.
     """
-    fence_cost = len("\n```")
+    reopen = _FENCE + "\n"
+    budget = limit - len("\n" + _FENCE)
+    if budget <= len(reopen):
+        raise ValueError(f"limit {limit} is too small to split mrkdwn")
+
     chunks: list[str] = []
+    start = 0
     while text:
         if len(text) <= limit:
-            chunks.append(text)
-            break
-        cut = _safe_cut(text, limit - fence_cost)
-        chunk, text = text[:cut].rstrip("\n"), text[cut:].lstrip("\n")
-        if chunk.count("```") % 2:
-            chunk += "\n```"
-            text = "```\n" + text
-        chunks.append(chunk)
+            chunk, text = text, ""
+        else:
+            cut = _safe_cut(text, start, budget)
+            chunk, text = text[:cut].rstrip(), text[cut:]
+            # Drop the space or line break the cut was made at.
+            text = (text[1:] if text[:1] in (" ", "\n") else text).lstrip("\n")
+            start = 0
+            if chunk.count(_FENCE) % 2:
+                chunk += "\n" + _FENCE
+                if text.strip():
+                    text = reopen + text
+                    start = len(reopen)
+        if chunk.strip():
+            chunks.append(chunk)
     return chunks

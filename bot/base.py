@@ -306,6 +306,8 @@ class NanBot(commands.Bot):
         if starter is not None:
             # clean_content turns <@id>, <#id> and <@&id> into readable names.
             event.body = starter.clean_content or ""
+            # Discord signs CDN URLs and they expire after about a day; the
+            # thread link next to them stays valid for good.
             event.attachments = [SupportAttachment(filename=a.filename, url=a.url) for a in starter.attachments]
 
         try:

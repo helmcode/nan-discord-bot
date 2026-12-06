@@ -16,7 +16,7 @@ OTHER_CHANNEL_ID = 999888777
 
 @dataclass
 class FakeOwner:
-    display_name: str = "crstian"
+    display_name: str = "usuario-test"
 
 
 @dataclass
@@ -119,7 +119,7 @@ async def test_notifies_slack_for_a_thread_in_a_support_channel(bot):
     assert event.thread_name == "El bot no responde"
     assert event.thread_url == thread.jump_url
     assert event.channel_name == "support"
-    assert event.author == "crstian"
+    assert event.author == "usuario-test"
     assert event.body == "El health devuelve starting"
 
 
