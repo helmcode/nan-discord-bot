@@ -3,26 +3,22 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 
 from bot.config import logger, settings
+from bot.mrkdwn import discord_to_mrkdwn, escape_mrkdwn, slack_link, split_mrkdwn
 
 _BACKOFF_SECONDS = (0.5, 1.0, 2.0)
 _MAX_TITLE_LEN = 200
-_MAX_PREVIEW_LEN = 600
-
-# Slack mrkdwn requires these three characters to be HTML-escaped so user text
-# cannot forge links or entities inside a block.
-_ESCAPES = (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"))
-
-
-def escape_mrkdwn(text: str) -> str:
-    """Escape user-controlled text for safe inclusion in Slack mrkdwn."""
-    for char, replacement in _ESCAPES:
-        text = text.replace(char, replacement)
-    return text
+# Discord caps a message at 4000 characters (with Nitro), so this keeps every
+# real message whole and only bounds what a malformed event could send.
+_MAX_BODY_LEN = 4000
+# Slack rejects a section block whose text is over 3000 characters.
+_MAX_SECTION_LEN = 3000
+# Discord allows 10 attachments per message and Slack 10 elements per context block.
+_MAX_ATTACHMENTS = 10
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -33,6 +29,14 @@ def _truncate(text: str, limit: int) -> str:
 
 
 @dataclass
+class SupportAttachment:
+    """A file attached to the message that opened a support thread."""
+
+    filename: str
+    url: str
+
+
+@dataclass
 class SupportThreadEvent:
     """The data needed to announce a new Discord support thread in Slack."""
 
@@ -40,7 +44,10 @@ class SupportThreadEvent:
     thread_url: str
     channel_name: str
     author: str
-    preview: str = ""
+    # Discord markdown of the opening message, converted to mrkdwn for Slack.
+    body: str = ""
+    tags: list[str] = field(default_factory=list)
+    attachments: list[SupportAttachment] = field(default_factory=list)
 
 
 def build_support_thread_payload(event: SupportThreadEvent) -> dict:
@@ -49,31 +56,30 @@ def build_support_thread_payload(event: SupportThreadEvent) -> dict:
     author = escape_mrkdwn(_truncate(event.author, _MAX_TITLE_LEN)) or "unknown"
     channel = escape_mrkdwn(_truncate(event.channel_name, _MAX_TITLE_LEN))
 
+    meta = f"Discord #{channel} · by *{author}*"
+    # Backticks would close the inline code each tag is shown in.
+    tags = [escape_mrkdwn(_truncate(tag.replace("`", ""), _MAX_TITLE_LEN)) for tag in event.tags]
+    tags = [tag for tag in tags if tag]
+    if tags:
+        meta += " · " + ", ".join(f"`{tag}`" for tag in tags)
+
     blocks: list[dict] = [
         {
             "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": f"*<{event.thread_url}|{title}>*",
-            },
+            "text": {"type": "mrkdwn", "text": f"*<{event.thread_url}|{title}>*"},
         },
-        {
-            "type": "context",
-            "elements": [
-                {"type": "mrkdwn", "text": f"Discord #{channel} · by *{author}*"},
-            ],
-        },
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": meta}]},
     ]
 
-    preview = _truncate(event.preview, _MAX_PREVIEW_LEN)
-    if preview:
-        blocks.insert(
-            1,
-            {
-                "type": "section",
-                "text": {"type": "mrkdwn", "text": f">{escape_mrkdwn(preview)}"},
-            },
-        )
+    body = discord_to_mrkdwn(_truncate(event.body, _MAX_BODY_LEN))
+    for chunk in split_mrkdwn(body, _MAX_SECTION_LEN):
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": chunk}})
+
+    attachments = event.attachments[:_MAX_ATTACHMENTS]
+    if attachments:
+        links = [slack_link(a.url, _truncate(a.filename, _MAX_TITLE_LEN) or "file") for a in attachments]
+        links[0] = f":paperclip: {links[0]}"
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": link} for link in links]})
 
     return {
         # Fallback text for notifications and clients that cannot render blocks.

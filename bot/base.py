@@ -17,7 +17,7 @@ from bot.docs_client import DocsClient
 from bot.knowledge import SimpleVectorStore, load_documentation_from_remote
 from bot.llm import LLMClient
 from bot.metrics import next_run_at, send_metrics_report, send_user_metrics_report
-from bot.slack import SlackNotifier, SupportThreadEvent
+from bot.slack import SlackNotifier, SupportAttachment, SupportThreadEvent
 
 # Rate limiting: max 3 mentions per user per 60-second window
 _RATE_LIMIT = 3
@@ -253,17 +253,17 @@ class NanBot(commands.Bot):
         else:
             logger.info("Metrics channel or LiteLLM admin key not configured, skipping daily metrics")
 
-    async def _fetch_starter_text(self, thread: discord.Thread) -> str:
-        """Best-effort text of the message that opened the thread.
+    async def _fetch_starter_message(self, thread: discord.Thread) -> discord.Message | None:
+        """Best-effort message that opened the thread.
 
         Forum posts carry their opening message inside the thread under the
         thread's own ID. Threads started from a message in a text channel keep
         that message in the parent channel, so there is nothing to fetch and the
-        preview is simply omitted.
+        notification simply goes out without a body.
         """
         starter = thread.starter_message
         if starter is not None:
-            return starter.content or ""
+            return starter
 
         # THREAD_CREATE can outrun the opening message, so a NotFound on the
         # first try is worth one retry; Forbidden never is.
@@ -271,15 +271,13 @@ class NanBot(commands.Bot):
             if delay:
                 await asyncio.sleep(delay)
             try:
-                message = await thread.fetch_message(thread.id)
+                return await thread.fetch_message(thread.id)
             except discord.Forbidden:
                 logger.debug("No permission to read the starter message of thread %s", thread.id)
-                return ""
+                return None
             except discord.HTTPException as e:
                 logger.debug("Could not fetch starter message for thread %s: %s", thread.id, type(e).__name__)
-                continue
-            return message.content or ""
-        return ""
+        return None
 
     async def on_thread_create(self, thread: discord.Thread) -> None:
         """Announce new threads in the configured support channels on Slack."""
@@ -291,7 +289,7 @@ class NanBot(commands.Bot):
             logger.warning("New thread in support channel but SLACK_WEBHOOK_URL is not configured")
             return
 
-        preview = await self._fetch_starter_text(thread)
+        starter = await self._fetch_starter_message(thread)
 
         owner = thread.owner
         author = owner.display_name if owner is not None else f"user {thread.owner_id}"
@@ -303,8 +301,14 @@ class NanBot(commands.Bot):
             thread_url=thread.jump_url,
             channel_name=channel_name,
             author=_sanitize_username(author),
-            preview=preview,
+            tags=[tag.name for tag in thread.applied_tags],
         )
+        if starter is not None:
+            # clean_content turns <@id>, <#id> and <@&id> into readable names.
+            event.body = starter.clean_content or ""
+            # Discord signs CDN URLs and they expire after about a day; the
+            # thread link next to them stays valid for good.
+            event.attachments = [SupportAttachment(filename=a.filename, url=a.url) for a in starter.attachments]
 
         try:
             sent = await asyncio.wait_for(self.slack.notify_support_thread(event), timeout=30.0)
