@@ -4,14 +4,20 @@ import httpx
 import pytest
 
 from bot.config import _parse_channel_ids
-from bot.slack import SlackNotifier, SupportThreadEvent, build_support_thread_payload, escape_mrkdwn
+from bot.slack import (
+    SlackNotifier,
+    SupportAttachment,
+    SupportThreadEvent,
+    build_support_thread_payload,
+    escape_mrkdwn,
+)
 
 EVENT = SupportThreadEvent(
     thread_name="Bot no responde en prod",
     thread_url="https://discord.com/channels/1/2",
     channel_name="support",
     author="crstian",
-    preview="Levanté el contenedor y el health devuelve starting.",
+    body="Levanté el contenedor y el health devuelve starting.",
 )
 
 
@@ -37,7 +43,7 @@ def test_payload_includes_thread_link_author_and_preview():
     assert EVENT.thread_name in payload["text"]
 
 
-def test_payload_omits_preview_section_when_there_is_no_starter_text():
+def test_payload_has_only_title_and_meta_without_body_or_attachments():
     payload = build_support_thread_payload(
         SupportThreadEvent(
             thread_name="Sin cuerpo",
@@ -46,7 +52,79 @@ def test_payload_omits_preview_section_when_there_is_no_starter_text():
             author="crstian",
         )
     )
-    assert len(payload["blocks"]) == 2
+    assert [block["type"] for block in payload["blocks"]] == ["section", "context"]
+
+
+def test_payload_puts_who_and_where_right_under_the_title():
+    payload = build_support_thread_payload(EVENT)
+    assert [block["type"] for block in payload["blocks"]] == ["section", "context", "section"]
+    assert "crstian" in payload["blocks"][1]["elements"][0]["text"]
+
+
+def test_payload_renders_a_multiline_body_without_a_dangling_quote():
+    body = 'Recibo este error con `modelo-x`:\n\n```json\n{"error": "timeout"}\n```\n\n¿Es **normal**?'
+    payload = build_support_thread_payload(
+        SupportThreadEvent(
+            thread_name="Error",
+            thread_url="https://discord.com/channels/1/2",
+            channel_name="support",
+            author="crstian",
+            body=body,
+        )
+    )
+    text = payload["blocks"][2]["text"]["text"]
+
+    assert text == 'Recibo este error con `modelo-x`:\n\n```\n{"error": "timeout"}\n```\n\n¿Es *normal*?'
+
+
+def test_payload_shows_forum_tags():
+    payload = build_support_thread_payload(
+        SupportThreadEvent(
+            thread_name="t",
+            thread_url="https://discord.com/channels/1/2",
+            channel_name="support",
+            author="crstian",
+            tags=["API", "Bug`<x>"],
+        )
+    )
+    meta = payload["blocks"][1]["elements"][0]["text"]
+    assert meta.endswith("· `API`, `Bug&lt;x&gt;`")
+
+
+def test_payload_links_attachments():
+    payload = build_support_thread_payload(
+        SupportThreadEvent(
+            thread_name="t",
+            thread_url="https://discord.com/channels/1/2",
+            channel_name="support",
+            author="crstian",
+            attachments=[
+                SupportAttachment("captura.png", "https://cdn.discordapp.test/a/1/captura.png?ex=1&is=2"),
+                SupportAttachment("log<1>.txt", "https://cdn.discordapp.test/a/2/log.txt"),
+                SupportAttachment("evil", "javascript:alert(1)"),
+            ],
+        )
+    )
+    block = payload["blocks"][-1]
+    assert block["type"] == "context"
+    assert [element["text"] for element in block["elements"]] == [
+        ":paperclip: <https://cdn.discordapp.test/a/1/captura.png?ex=1&amp;is=2|captura.png>",
+        "<https://cdn.discordapp.test/a/2/log.txt|log&lt;1&gt;.txt>",
+        "evil",
+    ]
+
+
+def test_payload_caps_attachments_at_the_context_block_limit():
+    payload = build_support_thread_payload(
+        SupportThreadEvent(
+            thread_name="t",
+            thread_url="https://discord.com/channels/1/2",
+            channel_name="support",
+            author="crstian",
+            attachments=[SupportAttachment(f"f{i}.png", f"https://cdn.discordapp.test/{i}.png") for i in range(15)],
+        )
+    )
+    assert len(payload["blocks"][-1]["elements"]) == 10
 
 
 def test_payload_escapes_mrkdwn_in_user_controlled_fields():
@@ -56,7 +134,7 @@ def test_payload_escapes_mrkdwn_in_user_controlled_fields():
             thread_url="https://discord.com/channels/1/2",
             channel_name="support",
             author="<@here>",
-            preview="a > b & c < d",
+            body="a > b & c < d",
         )
     )
     text = _block_text(payload)
@@ -69,21 +147,54 @@ def test_payload_escapes_mrkdwn_in_user_controlled_fields():
     assert f"<{EVENT.thread_url}|" in text
 
 
-def test_payload_truncates_long_title_and_preview():
+def test_payload_truncates_a_long_title():
     payload = build_support_thread_payload(
         SupportThreadEvent(
             thread_name="t" * 500,
             thread_url="https://discord.com/channels/1/2",
             channel_name="support",
             author="crstian",
-            preview="p" * 2000,
         )
     )
     text = _block_text(payload)
 
     assert "t" * 200 not in text
-    assert "p" * 600 not in text
     assert "…" in text
+
+
+def test_payload_keeps_a_full_discord_message_split_across_sections():
+    # 4000 characters is the longest message Discord allows; it must arrive whole.
+    body = "\n".join(f"línea {i:04d} " + "x" * 30 for i in range(100))[:4000]
+    payload = build_support_thread_payload(
+        SupportThreadEvent(
+            thread_name="t",
+            thread_url="https://discord.com/channels/1/2",
+            channel_name="support",
+            author="crstian",
+            body=body,
+        )
+    )
+    sections = [block["text"]["text"] for block in payload["blocks"][2:]]
+
+    assert len(sections) == 2
+    assert all(len(section) <= 3000 for section in sections)
+    assert "\n".join(sections) == body.strip()
+
+
+def test_payload_bounds_a_body_longer_than_discord_allows():
+    payload = build_support_thread_payload(
+        SupportThreadEvent(
+            thread_name="t",
+            thread_url="https://discord.com/channels/1/2",
+            channel_name="support",
+            author="crstian",
+            body="p " * 5000,
+        )
+    )
+    sections = [block["text"]["text"] for block in payload["blocks"][2:]]
+
+    assert sum(len(section) for section in sections) <= 4000
+    assert sections[-1].endswith("…")
 
 
 def test_escape_mrkdwn_escapes_ampersand_before_angle_brackets():

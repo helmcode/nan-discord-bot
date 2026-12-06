@@ -25,8 +25,26 @@ class FakeParent:
 
 
 @dataclass
+class FakeAttachment:
+    filename: str
+    url: str
+
+
+@dataclass
+class FakeTag:
+    name: str
+
+
+@dataclass
 class FakeMessage:
     content: str = ""
+    attachments: list[FakeAttachment] = field(default_factory=list)
+    # discord.Message.clean_content resolves mentions; None means "same as content".
+    resolved_content: str | None = None
+
+    @property
+    def clean_content(self) -> str:
+        return self.content if self.resolved_content is None else self.resolved_content
 
 
 @dataclass
@@ -39,6 +57,7 @@ class FakeThread:
     parent: FakeParent | None = field(default_factory=FakeParent)
     jump_url: str = "https://discord.com/channels/1/555"
     starter_message: FakeMessage | None = None
+    applied_tags: list[FakeTag] = field(default_factory=list)
     # One entry per fetch_message call: a FakeMessage to return or an exception
     # to raise. Exhausting the list keeps raising the last entry.
     fetch_results: list[object] = field(default_factory=list)
@@ -101,7 +120,27 @@ async def test_notifies_slack_for_a_thread_in_a_support_channel(bot):
     assert event.thread_url == thread.jump_url
     assert event.channel_name == "support"
     assert event.author == "crstian"
-    assert event.preview == "El health devuelve starting"
+    assert event.body == "El health devuelve starting"
+
+
+async def test_passes_tags_attachments_and_resolved_mentions(bot):
+    thread = FakeThread(
+        applied_tags=[FakeTag("API"), FakeTag("Bug")],
+        starter_message=FakeMessage(
+            content="Hola <@123456789012345678>, mira la captura",
+            resolved_content="Hola @staff, mira la captura",
+            attachments=[FakeAttachment("captura.png", "https://cdn.discordapp.test/a/captura.png")],
+        ),
+    )
+
+    await bot.on_thread_create(thread)
+
+    event = bot.slack.events[0]
+    assert event.body == "Hola @staff, mira la captura"
+    assert event.tags == ["API", "Bug"]
+    assert [(a.filename, a.url) for a in event.attachments] == [
+        ("captura.png", "https://cdn.discordapp.test/a/captura.png")
+    ]
 
 
 async def test_ignores_threads_from_other_channels(bot):
@@ -131,7 +170,7 @@ async def test_falls_back_to_fetching_the_forum_starter_message(bot):
     await bot.on_thread_create(thread)
 
     assert thread.fetch_calls == 1
-    assert bot.slack.events[0].preview == "Cuerpo del post de foro"
+    assert bot.slack.events[0].body == "Cuerpo del post de foro"
 
 
 async def test_retries_once_when_the_event_outruns_the_starter_message(bot):
@@ -145,7 +184,7 @@ async def test_retries_once_when_the_event_outruns_the_starter_message(bot):
     await bot.on_thread_create(thread)
 
     assert thread.fetch_calls == 2
-    assert bot.slack.events[0].preview == "Llegó tarde pero llegó"
+    assert bot.slack.events[0].body == "Llegó tarde pero llegó"
 
 
 async def test_notifies_without_a_preview_when_the_message_never_appears(bot):
@@ -154,7 +193,7 @@ async def test_notifies_without_a_preview_when_the_message_never_appears(bot):
     await bot.on_thread_create(thread)
 
     assert thread.fetch_calls == 2
-    assert bot.slack.events[0].preview == ""
+    assert bot.slack.events[0].body == ""
 
 
 async def test_does_not_retry_when_reading_the_starter_message_is_forbidden(bot):
@@ -163,7 +202,7 @@ async def test_does_not_retry_when_reading_the_starter_message_is_forbidden(bot)
     await bot.on_thread_create(thread)
 
     assert thread.fetch_calls == 1
-    assert bot.slack.events[0].preview == ""
+    assert bot.slack.events[0].body == ""
 
 
 async def test_uses_owner_id_and_parent_id_when_the_cache_is_empty(bot):
