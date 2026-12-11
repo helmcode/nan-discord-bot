@@ -140,6 +140,12 @@ async def main() -> None:
                 await bot.slack.close()
             except Exception:
                 pass
+        # Close support-triage client
+        if getattr(bot, "triage", None):
+            try:
+                await bot.triage.close()
+            except Exception:
+                pass
         # Stop health check server
         if hasattr(bot, "_health_server") and bot._health_server:
             try:
