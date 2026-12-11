@@ -154,21 +154,17 @@ When `DOCS_USE_REMOTE=remote`, the corpus is pulled from `<DOCS_BASE_URL>/api/do
 
 ## Deployment
 
-Production runs as a Docker container on the inference server.
+On every push to `main`, `.github/workflows/deploy.yml` builds the image and
+pushes it to GHCR (`ghcr.io/helmcode/nan-discord-bot`), tagged with both
+`latest` and the commit SHA. It does **not** deploy.
 
-- On every push to `main`, `.github/workflows/deploy.yml` builds the image and pushes it to GHCR (`ghcr.io/helmcode/nan-discord-bot`) tagged with both `latest` and the commit SHA.
-- The same workflow then SSHes into the deploy target, pulls the new image (by SHA, with `latest` as fallback), retags it as `latest`, and runs `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --remove-orphans`.
-- The production compose override uses `network_mode: host`, mounts the read-only knowledge directory and a named volume for `vector_db`, and caps the container at 512 MiB / 1 vCPU.
-- The Dockerfile starts as root, runs `entrypoint.sh` which `chown`s the `vector_db` volume to the unprivileged `bot` user, then `exec gosu bot python main.py`.
-
-### Required GitHub repository secrets
-
-| Secret             | Purpose                                                                                                              |
-|--------------------|----------------------------------------------------------------------------------------------------------------------|
-| `SERVER_HOST`      | Hostname or IP of the deploy target.                                                                                 |
-| `SERVER_USER`      | SSH username on the deploy target.                                                                                   |
-| `SSH_PRIVATE_KEY`  | SSH private key authorized on the deploy target.                                                                     |
-| `DEPLOY_DIR`       | Optional. Working directory on the deploy target. Falls back to `$HOME/nan-discord-bot` when empty or unset.         |
+The bot runs as the `bot` container of the `support-triage` pod in
+`helmcode/nan-devops` (`kubernetes/apps/prod/default/automation/support-triage`),
+next to the triage service, and posts to it over `localhost`. The manifests pin
+the image by tag and digest, so a new bot image is deployed by bumping that pin
+(a PR in `nan-devops`). The pod runs it as the image's unprivileged `bot` user
+with `fsGroup`, so `entrypoint.sh` (root `chown`) is skipped and the container
+starts with `python main.py` directly.
 
 ## Contributing
 
