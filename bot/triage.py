@@ -80,7 +80,13 @@ class SupportTriageClient:
         """Forward one new support thread. Returns True when the service took it."""
         if not self.enabled:
             return False
-        payload = self._payload(event, thread_id=thread_id, channel_id=channel_id, owner_id=owner_id, created_at=created_at)
+        payload = self._payload(
+            event,
+            thread_id=thread_id,
+            channel_id=channel_id,
+            owner_id=owner_id,
+            created_at=created_at,
+        )
         client = self._get_client()
         last_error: str | None = None
         for attempt, backoff in enumerate((*_BACKOFF_SECONDS, None)):
