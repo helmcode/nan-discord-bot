@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     slack_http_timeout: int = 10
     support_channel_ids: str = ""
 
+    # support-triage service (posts the Slack message and runs the agent).
+    # Empty SUPPORT_TRIAGE_URL falls back to SLACK_WEBHOOK_URL.
+    support_triage_url: str = ""
+    support_triage_secret: str = ""
+
     @property
     def allowed_channel_ids(self) -> set[int]:
         return _parse_channel_ids(self.allowed_channels)

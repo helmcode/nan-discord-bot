@@ -18,6 +18,7 @@ from bot.knowledge import SimpleVectorStore, load_documentation_from_remote
 from bot.llm import LLMClient
 from bot.metrics import next_run_at, send_metrics_report, send_user_metrics_report
 from bot.slack import SlackNotifier, SupportAttachment, SupportThreadEvent
+from bot.triage import SupportTriageClient
 
 # Rate limiting: max 3 mentions per user per 60-second window
 _RATE_LIMIT = 3
@@ -70,6 +71,7 @@ class NanBot(commands.Bot):
 
         self.llm = LLMClient()
         self.slack = SlackNotifier()
+        self.triage = SupportTriageClient()
         self.store: SimpleVectorStore | None = None
         self._initialized = False
         self._ready = False
@@ -285,8 +287,10 @@ class NanBot(commands.Bot):
         if not support_channels or thread.parent_id not in support_channels:
             return
 
-        if not self.slack.enabled:
-            logger.warning("New thread in support channel but SLACK_WEBHOOK_URL is not configured")
+        if not self.triage.enabled and not self.slack.enabled:
+            logger.warning(
+                "New thread in support channel but neither SUPPORT_TRIAGE_URL nor SLACK_WEBHOOK_URL is configured"
+            )
             return
 
         starter = await self._fetch_starter_message(thread)
@@ -310,8 +314,24 @@ class NanBot(commands.Bot):
             # thread link next to them stays valid for good.
             event.attachments = [SupportAttachment(filename=a.filename, url=a.url) for a in starter.attachments]
 
+        sender = "support-triage" if self.triage.enabled else "Slack webhook"
         try:
-            sent = await asyncio.wait_for(self.slack.notify_support_thread(event), timeout=30.0)
+            sent = False
+            if self.triage.enabled:
+                sent = await asyncio.wait_for(
+                    self.triage.notify(
+                        event,
+                        thread_id=thread.id,
+                        channel_id=thread.parent_id,
+                        owner_id=thread.owner_id,
+                        created_at=getattr(thread, "created_at", None),
+                    ),
+                    timeout=30.0,
+                )
+            if not sent and self.slack.enabled:
+                if self.triage.enabled:
+                    logger.warning("support-triage failed for thread %s, falling back to webhook", thread.id)
+                sent = await asyncio.wait_for(self.slack.notify_support_thread(event), timeout=30.0)
         except TimeoutError:
             logger.error("Slack notification timed out for thread %s", thread.id)
             return
@@ -320,7 +340,7 @@ class NanBot(commands.Bot):
             return
 
         if sent:
-            logger.info("Notified Slack about thread %s in #%s", thread.id, channel_name)
+            logger.info("Forwarded thread %s in #%s via %s", thread.id, channel_name, sender)
 
     async def on_message(self, message: discord.Message) -> None:
         """Process incoming messages for auto-responses."""
