@@ -2,6 +2,7 @@ import logging
 from pathlib import Path
 from typing import Literal
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -50,6 +51,25 @@ class Settings(BaseSettings):
     # Empty SUPPORT_TRIAGE_URL falls back to SLACK_WEBHOOK_URL.
     support_triage_url: str = ""
     support_triage_secret: str = ""
+
+    @model_validator(mode="after")
+    def _require_complete_triage_config(self) -> "Settings":
+        """Refuse to start with half of the support-triage configuration.
+
+        The client reports itself as disabled unless it has both the URL and
+        the secret, and the bot then posts every ticket by Incoming Webhook
+        with no triage and no error: that is how a missing
+        SUPPORT_TRIAGE_SECRET stayed invisible for a day. Both unset is still
+        valid (webhook-only, the pre-triage behaviour).
+        """
+        if bool(self.support_triage_url.strip()) == bool(self.support_triage_secret.strip()):
+            return self
+        missing = "SUPPORT_TRIAGE_SECRET" if self.support_triage_url.strip() else "SUPPORT_TRIAGE_URL"
+        raise ValueError(
+            f"{missing} is missing while the other support-triage setting is set: "
+            "the bot would skip the triage agent and announce every ticket by Incoming "
+            "Webhook without any error. Set both, or neither."
+        )
 
     @property
     def allowed_channel_ids(self) -> set[int]:
