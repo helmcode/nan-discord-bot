@@ -14,7 +14,7 @@ Usa estos valores en tu IDE o herramienta:
 
 - **base URL:** `https://api.nan.builders/v1`
 - **API Key:** `tu-api-key-personal`
-- **Model:** `qwen3.6`
+- **Model:** `qwen4-35b-a3b`
 
 ### Ejemplo: config en OpenAI-compatible
 
@@ -26,7 +26,7 @@ Usa estos valores en tu IDE o herramienta:
       "name": "NaN",
       "apiKey": "tu-api-key-personal",
       "baseURL": "https://api.nan.builders/v1",
-      "model": "qwen3.6"
+      "model": "qwen4-35b-a3b"
     }
   }
 }
@@ -50,9 +50,9 @@ Crea o edita `opencode.json` en tu proyecto:
         "apiKey": "sk-tu-key-aqui"
       },
       "models": {
-        "qwen3.6": {
-          "name": "Qwen 3.6",
-          "contextWindow": 131072,
+        "qwen4-35b-a3b": {
+          "name": "Qwen4 35B-A3B",
+          "limit": { "context": 262144, "output": 65536 },
           "modalities": {
             "input": ["text", "image"],
             "output": ["text"]
@@ -74,7 +74,7 @@ Crea o edita `opencode.json` en tu proyecto:
 1. Ve a **Settings → OpenAI API**
 2. Base URL: `https://api.nan.builders/v1`
 3. API Key: tu key personal
-4. Model: `qwen3.6`
+4. Model: `qwen4-35b-a3b`
 
 ### Cline / Continue / Aider
 
@@ -90,4 +90,4 @@ export OPENAI_API_KEY="sk-tu-key-aqui"
 En la configuración del provider:
 - API Base URL: `https://api.nan.builders/v1`
 - API Key: tu key
-- Model: `qwen3.6`
+- Model: `qwen4-35b-a3b`

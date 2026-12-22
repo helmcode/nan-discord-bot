@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     litellm_proxy_url: str = "http://localhost:4000"
     litellm_admin_key: str = ""
 
+    # Must be a model this key can call without a member behind it: the gateway
+    # meters most models per member. gemma4 is not metered.
+    chat_model: str = "gemma4"
     embedding_model: str = "qwen3-embedding"
     embedding_dim: int = 4096
     top_k: int = 5
