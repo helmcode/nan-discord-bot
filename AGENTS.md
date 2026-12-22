@@ -36,6 +36,7 @@ LITELLM_BASE_URL=https://api.nan.builders/v1
 LITELLM_API_KEY=                  # API key de LiteLLM (chat + embeddings)
 LITELLM_PROXY_URL=http://localhost:4000   # Base URL del proxy LiteLLM (métricas)
 LITELLM_ADMIN_KEY=                # Admin key del proxy; sin esto se deshabilitan /metrics y el reporte diario
+CHAT_MODEL=gemma4                 # Modelo que redacta las respuestas (sin medición por miembro)
 EMBEDDING_MODEL=qwen3-embedding
 EMBEDDING_DIM=4096
 TOP_K=5

@@ -65,18 +65,21 @@ class LLMClient:
         )
         self._circuit_breaker = CircuitBreaker(failures_threshold=5, reset_timeout=60)
 
-    async def chat(self, messages: list[dict], model: str = "qwen3.6") -> str:
-        """Send a chat completion request."""
+    async def chat(self, messages: list[dict], model: str | None = None) -> str:
+        """Send a chat completion request (``settings.chat_model`` by default)."""
         if not self._circuit_breaker.can_call():
             logger.error("Circuit breaker is open, rejecting chat request")
             raise RuntimeError("API is temporarily unavailable. Please try again later.")
 
         try:
             response = await self._client.chat.completions.create(
-                model=model,
+                model=model or settings.chat_model,
                 messages=messages,
                 temperature=0.7,
                 max_tokens=2048,
+                # Models reason by default and that counts against max_tokens:
+                # a long reasoning phase would leave no room for the answer.
+                reasoning_effort="none",
             )
             self._circuit_breaker.record_success()
             content = response.choices[0].message.content
@@ -142,7 +145,7 @@ class LLMClient:
         if not context_chunks:
             system_prompt = (
                 "Eres un asistente de IA para la comunidad de NaN. La comunidad proporciona acceso a modelos de IA "
-                "(como qwen3.6, qwen3-embedding, kokoro, whisper) para desarrolladores y entusiastas de la IA. "
+                "(como qwen4-35b-a3b, qwen3-embedding, kokoro, whisper) para desarrolladores y entusiastas de la IA. "
                 "Responde preguntas sobre IA, machine learning, agentes de IA, harness de agentes de IA y NaN. "
                 "Si no sabes algo específico sobre la configuración de la comunidad, "
                 "sugiere que revisen la documentación "

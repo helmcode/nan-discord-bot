@@ -18,12 +18,12 @@ OpenClaw es un cliente de agente de IA. Se configura usando un archivo JSON en `
         "api": "openai-completions",
         "models": [
           {
-            "id": "qwen3.6",
-            "name": "Qwen 3.6",
+            "id": "qwen4-35b-a3b",
+            "name": "Qwen4 35B-A3B",
             "reasoning": true,
             "input": ["text", "image"],
-            "contextWindow": 128000,
-            "maxTokens": 32768
+            "contextWindow": 262144,
+            "maxTokens": 65536
           }
         ]
       }
@@ -31,9 +31,9 @@ OpenClaw es un cliente de agente de IA. Se configura usando un archivo JSON en `
   },
   "agents": {
     "defaults": {
-      "model": { "primary": "nan/qwen3.6" },
+      "model": { "primary": "nan/qwen4-35b-a3b" },
       "models": {
-        "nan/qwen3.6": {
+        "nan/qwen4-35b-a3b": {
           "params": {
             "maxTokens": 16000
           }
@@ -44,27 +44,25 @@ OpenClaw es un cliente de agente de IA. Se configura usando un archivo JSON en `
 }
 ```
 
-- `maxTokens: 32768` en la definición del modelo es el máximo que soporta el modelo
+- `maxTokens: 65536` en la definición del modelo es el máximo que soporta el modelo
 - `params.maxTokens: 16000` en el agente es lo que se envía por request
 - 16K es un buen balance: ~3K para reasoning + ~13K para contenido
 - Si dejas un valor muy bajo, el reasoning consume todo el espacio y el agente entra en loop
 
 ---
 
-## qwen3.6 - Generación de texto y chat
+## qwen4-35b-a3b - Generación de texto y chat
 
-El modelo principal de NaN.
+El MoE pequeño de Qwen 4: agentes, herramientas y visión. Con suscripción no gasta créditos, solo aplican los límites por minuto.
 
 - **Tipo:** MoE (35B total, 3B activos por token)
-- **Cuantización:** FP8
-- **Contexto:** 128K tokens
-- **Speculative decoding:** MTP → ~2x throughput
-- **Sampling:** temp=0.6, top_p=0.95
-- **Reasoning:** reasoning_config={}
+- **Contexto:** 262K tokens
+- **Respuesta máxima:** 65.536 tokens, razonamiento incluido
+- **Razonamiento:** activado por defecto; `reasoning_effort: "none"` lo apaga
 
 ### Capacidades
 
-- Tool calling (formato XML)
+- Tool calling
 - Reasoning mode
 - Multimodal (vision / imágenes)
 - Generación streaming (SSE)
@@ -78,9 +76,9 @@ curl https://api.nan.builders/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer tu-api-key-personal" \
   -d '{
-    "model": "qwen3.6",
+    "model": "qwen4-35b-a3b",
     "messages": [{"role": "user", "content": "Hola, ¿cómo estás?"}],
-    "max_tokens": 500
+    "max_tokens": 4000
   }'
 ```
 
@@ -95,9 +93,9 @@ client = OpenAI(
 )
 
 response = client.chat.completions.create(
-  model="qwen3.6",
+  model="qwen4-35b-a3b",
   messages=[{"role": "user", "content": "Escribe un hola mundo en Rust"}],
-  max_tokens=500,
+  max_tokens=4000,
   stream=True
 )
 
@@ -118,9 +116,9 @@ const client = new OpenAI({
 });
 
 const stream = await client.chat.completions.create({
-  model: "qwen3.6",
+  model: "qwen4-35b-a3b",
   messages: [{ role: "user", content: "Escribe un hola mundo en Zig" }],
-  max_tokens: 500,
+  max_tokens: 4000,
   stream: true,
 });
 

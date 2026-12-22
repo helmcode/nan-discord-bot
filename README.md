@@ -1,10 +1,10 @@
 # nan-discord-bot
 
-Community Discord bot for [nan.builders](https://nan.builders). It answers member questions in configured support channels using semantic search over a curated markdown knowledge base (a `SimpleVectorStore` backed by SQLite, `qwen3-embedding` 4096-dim vectors, cosine similarity computed in Python) and the `qwen3.6` chat model exposed through the NaN LiteLLM gateway. The bot also reports daily and per-user token usage pulled from the LiteLLM admin API.
+Community Discord bot for [nan.builders](https://nan.builders). It answers member questions in configured support channels using semantic search over a curated markdown knowledge base (a `SimpleVectorStore` backed by SQLite, `qwen3-embedding` 4096-dim vectors, cosine similarity computed in Python) and a chat model (`CHAT_MODEL`, `gemma4` by default) exposed through the NaN LiteLLM gateway. The bot also reports daily and per-user token usage pulled from the LiteLLM admin API.
 
 ## Features
 
-- Mention-triggered auto-response in channels listed in `ALLOWED_CHANNELS`, with retrieval-augmented answers from the local vector store and a `qwen3.6` fallback.
+- Mention-triggered auto-response in channels listed in `ALLOWED_CHANNELS`, with retrieval-augmented answers from the local vector store, or a general answer when no document matches.
 - Per-user rate limiting (3 mentions per 60-second window per `(user, channel)` pair).
 - Username sanitization to mitigate prompt injection via Discord display names.
 - Text commands (prefix `/`): `/health`, `/docs`, `/search <query>`.
@@ -29,7 +29,7 @@ Community Discord bot for [nan.builders](https://nan.builders). It answers membe
 
 `main.py` boots a `SimpleVectorStore` against `vector_db/vectors.db`, loads markdown files from `bot/docs/knowledge/` through `load_documentation`, embeds any new or changed chunks via the LiteLLM embeddings endpoint, and starts the `NanBot` discord.py client. Graceful shutdown is wired through `SIGINT`/`SIGTERM` handlers that cancel pending tasks, persist the vector store, close the OpenAI clients, stop the health HTTP server, and close the bot connection.
 
-On message events, `NanBot.on_message` filters by `ALLOWED_CHANNELS` and mention, applies the rate limiter, embeds the question, runs a cosine-similarity search over the in-memory chunks (top-K configurable via `TOP_K`), and calls `LLMClient.answer_with_context` against the `qwen3.6` chat model. A `CircuitBreaker` (5 failures, 60-second cool-off) protects the chat endpoint from cascading failures, and an `asyncio.Semaphore(5)` caps concurrent LLM calls.
+On message events, `NanBot.on_message` filters by `ALLOWED_CHANNELS` and mention, applies the rate limiter, embeds the question, runs a cosine-similarity search over the in-memory chunks (top-K configurable via `TOP_K`), and calls `LLMClient.answer_with_context` against the `CHAT_MODEL` chat model, with reasoning turned off (`reasoning_effort: "none"`) so the whole 2048-token budget goes to the answer. A `CircuitBreaker` (5 failures, 60-second cool-off) protects the chat endpoint from cascading failures, and an `asyncio.Semaphore(5)` caps concurrent LLM calls.
 
 Metrics live in `bot/metrics.py`. They read LiteLLM's pre-aggregated daily spend table through `/user/daily/activity/aggregated` (configured via `LITELLM_PROXY_URL` and `LITELLM_ADMIN_KEY`) in a single request — the same table the member portal reads. Usage is summed per member, grouped by base key alias, so a member's derived keys (`<alias>.dt-<8 hex>`, `.ws-`, `.eph-`) and keys anchored to either their Discord id or their account uuid count as one member. The table is bucketed by UTC day, so every report covers the last complete UTC day. If LiteLLM cannot be read, the daily report is not posted (never a partial ranking). The scheduler recomputes the next `METRICS_SEND_HOUR` UTC run from the clock after every report, so it does not drift.
 
@@ -61,7 +61,7 @@ discord-bot/
 ├── .env.example
 └── .github/
     └── workflows/
-        └── deploy.yml               # GHCR build + SSH deploy
+        └── deploy.yml               # GHCR build only (see Deployment)
 ```
 
 ## Getting started
@@ -122,6 +122,7 @@ Auto-response is triggered when the bot is **mentioned** inside a channel listed
 | `LITELLM_API_KEY`    | yes      | —                                | LiteLLM key used by both the chat and embeddings clients.                                                |
 | `LITELLM_PROXY_URL`  | no       | `http://localhost:4000`          | LiteLLM proxy base URL used by the metrics module to call `/user/daily/activity/aggregated`.             |
 | `LITELLM_ADMIN_KEY`  | no       | `""` (disables metrics)          | Admin key for the LiteLLM proxy. When empty, metrics commands and the daily report are skipped.          |
+| `CHAT_MODEL`         | no       | `gemma4`                         | Chat model that writes the answers. The key has no member behind it, so use a model the gateway does not meter per member. |
 | `EMBEDDING_MODEL`    | no       | `qwen3-embedding`                | Embedding model identifier sent to the LiteLLM gateway.                                                  |
 | `EMBEDDING_DIM`      | no       | `4096`                           | Expected embedding dimensionality. Informational; not enforced at write time.                            |
 | `TOP_K`              | no       | `5`                              | Number of chunks returned by the vector search used to build the RAG context.                            |
